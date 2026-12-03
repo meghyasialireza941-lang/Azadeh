@@ -62,6 +62,23 @@ jobs:
       - run: npx cap add android
       - run: pip install pillow
 
+      - name: Android permissions (camera and microphone requested by the app)
+        run: |
+          python3 - <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          add = ''
+          for n in ('android.permission.CAMERA', 'android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS'):
+              if 'name="%s"' % n not in s:
+                  add += '    <uses-permission android:name="%s" />\n' % n
+          for n in ('android.hardware.camera', 'android.hardware.camera.autofocus', 'android.hardware.camera.flash', 'android.hardware.microphone'):
+              if 'name="%s"' % n not in s:
+                  add += '    <uses-feature android:name="%s" android:required="false" />\n' % n
+          assert '</manifest>' in s
+          open(p, 'w', encoding='utf-8').write(s.replace('</manifest>', add + '</manifest>', 1))
+          PY
+          grep -n "uses-permission\|uses-feature" android/app/src/main/AndroidManifest.xml
+
       - name: Build app icon from icon.png
         run: |
           python3 - <<'PY'

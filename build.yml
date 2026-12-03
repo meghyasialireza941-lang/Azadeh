@@ -1,0 +1,168 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Read Google client ID
+        run: |
+          ID=$(tr -d ' \r\n\t' < client_id.txt)
+          case "$ID" in
+            *.apps.googleusercontent.com) ;;
+            *) echo "client_id.txt is empty or wrong"; exit 1 ;;
+          esac
+          echo "WEB_ID=$ID" >> "$GITHUB_ENV"
+
+      - name: Create project files
+        run: |
+          mkdir -p www
+          cp index.html www/index.html
+          cat > package.json <<'EOF'
+          {
+            "name": "azadeh-ai",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/android": "^6.1.2",
+              "@capacitor/cli": "^6.1.2",
+              "@capacitor/core": "^6.1.2",
+              "@codetrix-studio/capacitor-google-auth": "3.4.0-rc.4"
+            }
+          }
+          EOF
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.azadeh.ai",
+            "appName": "Azadeh AI",
+            "webDir": "www",
+            "plugins": {
+              "GoogleAuth": {
+                "scopes": ["profile", "email"],
+                "clientId": "__WEB_ID__",
+                "serverClientId": "__WEB_ID__"
+              }
+            }
+          }
+          EOF
+          sed -i "s|__WEB_ID__|$WEB_ID|g" capacitor.config.json
+
+      - run: npm install
+      - run: npx cap add android
+      - run: pip install pillow
+
+      - name: Build app icon from icon.png
+        run: |
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw
+          import os, shutil
+          src = Image.open('icon.png').convert('RGB')
+          res = 'android/app/src/main/res'
+          for d in os.listdir(res):
+              if d.startswith('mipmap-'):
+                  shutil.rmtree(os.path.join(res, d))
+          fg = {'mdpi':108,'hdpi':162,'xhdpi':216,'xxhdpi':324,'xxxhdpi':432}
+          lg = {'mdpi':48,'hdpi':72,'xhdpi':96,'xxhdpi':144,'xxxhdpi':192}
+          for d in fg:
+              p = f'{res}/mipmap-{d}'
+              os.makedirs(p)
+              S = fg[d]; s = round(S*74/108)
+              c = Image.new('RGBA', (S,S), (0,0,0,0))
+              c.paste(src.resize((s,s), Image.LANCZOS).convert('RGBA'), ((S-s)//2,(S-s)//2))
+              c.save(p+'/ic_launcher_foreground.png')
+              L = lg[d]
+              src.resize((L,L), Image.LANCZOS).save(p+'/ic_launcher.png')
+              big = src.resize((L*4,L*4), Image.LANCZOS).convert('RGBA')
+              m = Image.new('L', (L*4,L*4), 0)
+              ImageDraw.Draw(m).ellipse((0,0,L*4-1,L*4-1), fill=255)
+              big.putalpha(m)
+              big.resize((L,L), Image.LANCZOS).save(p+'/ic_launcher_round.png')
+          os.makedirs(res+'/mipmap-anydpi-v26')
+          xml = '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n<background android:drawable="@color/ic_launcher_background"/>\n<foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n'
+          for n in ('ic_launcher','ic_launcher_round'):
+              open(f'{res}/mipmap-anydpi-v26/{n}.xml','w').write(xml)
+          open(res+'/values/ic_launcher_background.xml','w').write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n<color name="ic_launcher_background">#000000</color>\n</resources>\n')
+          PY
+
+      - name: Native Google sign-in (patch page + Android strings)
+        run: |
+          cat > shim.html <<'EOF'
+          <script>
+          (function(){
+            var C = window.Capacitor;
+            if (!C || !C.isNativePlatform || !C.isNativePlatform()) return;
+            var WEB = "__WEB_ID__";
+            var cb = null, busy = false;
+            function GA(){ return (C.Plugins && C.Plugins.GoogleAuth) || C.registerPlugin("GoogleAuth"); }
+            var G = '<svg width="20" height="20" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.9 2.4 30.4 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.6 5.9c4.4-4.1 7-10.1 7-17.6z"/><path fill="#FBBC05" d="M10.5 28.7A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.7l-7.9-6.1A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.8l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.9 6.1C6.5 42.6 14.6 48 24 48z"/></svg>';
+            function mk(el, o){
+              el.innerHTML = "";
+              var b = document.createElement("button");
+              b.type = "button";
+              b.style.cssText = "display:flex;align-items:center;justify-content:center;gap:10px;width:260px;max-width:100%;height:44px;border-radius:22px;border:1px solid #5f6368;background:#131314;color:#e3e3e3;font:600 15px system-ui,sans-serif;cursor:pointer;margin:0 auto";
+              b.innerHTML = G + "<span>" + ((o && o.text === "signup_with") ? "ثبت‌نام با گوگل" : "ورود با گوگل") + "</span>";
+              b.onclick = async function(){
+                if (busy) return;
+                busy = true;
+                try {
+                  var g = GA();
+                  try { await g.initialize({ clientId: WEB, scopes: ["profile","email"] }); } catch(e0) {}
+                  var r = await g.signIn();
+                  var t = r && r.authentication && r.authentication.idToken;
+                  if (t && cb) cb({ credential: t });
+                  else alert("ورود با گوگل انجام نشد (توکن دریافت نشد).");
+                } catch(e) {
+                  var m = (e && (e.message || e.code)) || e;
+                  if (String(m).indexOf("12501") < 0) alert("خطای ورود با گوگل: " + m);
+                }
+                busy = false;
+              };
+              el.appendChild(b);
+            }
+            window.google = { accounts: { id: {
+              initialize: function(o){ cb = o && o.callback; },
+              renderButton: mk,
+              prompt: function(){}, cancel: function(){}, disableAutoSelect: function(){}
+            } } };
+          })();
+          </script>
+          EOF
+          python3 - <<'PY'
+          import os
+          ID = os.environ['WEB_ID']
+          s = open('www/index.html', encoding='utf-8').read()
+          shim = open('shim.html', encoding='utf-8').read().replace('__WEB_ID__', ID)
+          assert '<head>' in s
+          s = s.replace('353982434193-n1tis99tlkqiicqrf60a5v9n9f0csesl.apps.googleusercontent.com', ID)
+          open('www/index.html', 'w', encoding='utf-8').write(s.replace('<head>', '<head>' + shim, 1))
+          p = 'android/app/src/main/res/values/strings.xml'
+          x = open(p, encoding='utf-8').read()
+          if 'server_client_id' not in x:
+              x = x.replace('</resources>', '    <string name="server_client_id">' + ID + '</string>\n</resources>')
+              open(p, 'w', encoding='utf-8').write(x)
+          PY
+
+      - name: Use fixed signing key
+        run: |
+          mkdir -p ~/.android
+          cp debug.keystore ~/.android/debug.keystore
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep -E "SHA1|SHA-1" || true
+
+      - run: npx cap sync android
+      - name: Build APK
+        run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Azadeh-AI-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

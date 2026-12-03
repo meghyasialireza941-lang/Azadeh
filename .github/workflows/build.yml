@@ -164,6 +164,11 @@ jobs:
       - run: npx cap sync android
       - name: Build APK
         run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - name: Show APK signing certificate
+        run: |
+          AS=$(ls -d $ANDROID_HOME/build-tools/*/apksigner | tail -n 1)
+          "$AS" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | grep -E "SHA-1|SHA-256|signer" || true
+          unzip -p android/app/build/outputs/apk/debug/app-debug.apk AndroidManifest.xml | strings | grep -i "com.azadeh" | head -3 || true
       - uses: actions/upload-artifact@v4
         with:
           name: Azadeh-AI-apk
